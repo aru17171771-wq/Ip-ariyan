@@ -1,76 +1,83 @@
+const fs = require("fs");
 const login = require("fca-unofficial");
+const OpenAI = require("openai");
+const config = require("./config");
 
-const OWNER = process.env.OWNER_ID || "IP-ARIYAN";
-const BOT_NAME = process.env.BOT_NAME || "Mew";
-const encodedState = process.env.APPSTATE_BASE64;
+const openai = process.env.OPENAI_API_KEY
+  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+  : null;
 
-if (!encodedState) {
-  console.error("Missing APPSTATE_BASE64 environment variable.");
-  process.exit(1);
+function getAppState() {
+  if (process.env.APPSTATE_JSON) {
+    try { return JSON.parse(process.env.APPSTATE_JSON); }
+    catch { throw new Error("APPSTATE_JSON secret must contain valid JSON."); }
+  }
+  if (fs.existsSync("./appstate.json")) {
+    return JSON.parse(fs.readFileSync("./appstate.json", "utf8"));
+  }
+  throw new Error("Missing APPSTATE_JSON. Add it as a private GitHub Actions secret.");
 }
 
-let appState;
-try {
-  appState = JSON.parse(Buffer.from(encodedState, "base64").toString("utf8"));
-  if (!Array.isArray(appState)) throw new Error("Appstate JSON must be an array.");
-} catch (error) {
-  console.error("Invalid APPSTATE_BASE64:", error.message);
-  process.exit(1);
+function findAutoReply(message) {
+  const text = message.toLowerCase();
+  return config.autoReplies.find(rule =>
+    rule.keywords.some(keyword => text.includes(keyword.toLowerCase()))
+  );
 }
 
-const cooldowns = new Map();
+async function askAI(message) {
+  if (!openai) return "AI reply চালু করতে OPENAI_API_KEY সেট করতে হবে।";
+  const response = await openai.chat.completions.create({
+    model: config.aiModel,
+    messages: [
+      { role: "system", content: config.aiInstructions },
+      { role: "user", content: message }
+    ],
+    max_tokens: 350
+  });
+  return response.choices?.[0]?.message?.content?.trim() || "দুঃখিত, এখন উত্তর তৈরি করতে পারছি না।";
+}
 
-login({ appState }, (error, api) => {
-  if (error) {
-    console.error("Messenger login failed:", error);
+login({ appState: getAppState() }, (err, api) => {
+  if (err) {
+    console.error("Messenger login failed:", err);
     process.exit(1);
   }
 
-  api.setOptions({ listenEvents: true, selfListen: false, logLevel: "silent" });
-  console.log(`${BOT_NAME} started. Owner: ${OWNER}`);
+  api.setOptions({ listenEvents: true, selfListen: false, autoMarkRead: false });
+  console.log(`${config.botName} is online. Owner: ${config.owner}`);
 
-  api.listenMqtt((listenError, event) => {
-    if (listenError) {
-      console.error("Listener error:", listenError);
-      return;
-    }
+  api.listenMqtt(async (listenErr, event) => {
+    if (listenErr) return console.error("Listener error:", listenErr);
     if (!event || event.type !== "message" || !event.body ||
         event.senderID === api.getCurrentUserID()) return;
 
-    const message = String(event.body).trim();
-    const command = message.toLowerCase();
-    const threadID = event.threadID;
+    const message = event.body.trim();
+    const lower = message.toLowerCase();
 
-    if (/^(hi|hello|হাই|হ্যালো|আসসালামু আলাইকুম)$/i.test(message)) {
-      const now = Date.now();
-      const last = cooldowns.get(event.senderID) || 0;
-      if (now - last > 60_000) {
-        cooldowns.set(event.senderID, now);
-        api.sendMessage(
-          `হ্যালো! আমি ${BOT_NAME} 🤖\nকীভাবে সাহায্য করতে পারি?\nOwner: ${OWNER}`,
-          threadID
-        );
-      }
-      return;
-    }
+    const send = (text) => api.sendMessage(
+      text,
+      event.threadID,
+      (sendErr) => { if (sendErr) console.error("Send error:", sendErr); },
+      event.messageID
+    );
 
-    if (command === "!help" || command === "/help") {
-      return api.sendMessage(
-        `${BOT_NAME} Commands:\n!help - কমান্ড তালিকা\n!owner - বটের মালিক\n!ping - বট চালু আছে কি না\n!info - বটের তথ্য`,
-        threadID
-      );
+    if (lower === "!help") {
+      return send("🤖 MEW BOT\n!help - কমান্ড তালিকা\n!ping - বট পরীক্ষা\n!owner - মালিকের নাম\n!info - বটের তথ্য\nঅন্য যেকোনো প্রশ্ন করলে AI উত্তর দেওয়ার চেষ্টা করবে।");
     }
-    if (command === "!owner") {
-      return api.sendMessage(`Bot Owner: ${OWNER}`, threadID);
-    }
-    if (command === "!ping") {
-      return api.sendMessage("Pong! ✅ Mew is online.", threadID);
-    }
-    if (command === "!info") {
-      return api.sendMessage(`Bot: ${BOT_NAME}\nOwner: ${OWNER}\nPlatform: Messenger`, threadID);
+    if (lower === "!ping") return send("🏓 MEW BOT অনলাইন!");
+    if (lower === "!owner") return send(`Owner: ${config.owner}`);
+    if (lower === "!info") return send(`Bot: ${config.botName}\nVersion: 2.0.0\nAI: ${openai ? "ON" : "OFF"}\nOwner: ${config.owner}`);
+
+    const rule = findAutoReply(message);
+    if (rule) return send(rule.reply);
+
+    try {
+      const answer = await askAI(message);
+      send(answer);
+    } catch (aiErr) {
+      console.error("AI error:", aiErr);
+      send("দুঃখিত, AI উত্তর দিতে পারছে না। API key বা সংযোগ পরীক্ষা করো।");
     }
   });
 });
-
-process.on("unhandledRejection", error => console.error("Unhandled rejection:", error));
-process.on("uncaughtException", error => console.error("Uncaught exception:", error));

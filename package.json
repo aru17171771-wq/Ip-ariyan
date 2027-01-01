@@ -1,17 +1,16 @@
 {
   "name": "ip-ariyan-mew-bot",
-  "version": "1.0.0",
-  "private": true,
-  "description": "Mew Messenger bot starter for IP-ARIYAN",
+  "version": "2.0.0",
+  "description": "MEW Messenger bot with keyword auto-replies and OpenAI responses",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js",
-    "check": "node --check index.js"
+    "start": "node index.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=18"
   },
   "dependencies": {
-    "fca-unofficial": "^1.4.5"
+    "fca-unofficial": "^1.3.0",
+    "openai": "^4.80.0"
   }
 }
